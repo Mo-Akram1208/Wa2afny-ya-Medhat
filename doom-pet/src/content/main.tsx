@@ -1,0 +1,21 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './views/App.tsx'
+import appStyles from './views/App.css?inline'
+
+const host = document.createElement('div')
+host.id = 'doom-pet-host'
+document.body.appendChild(host)
+
+const shadowRoot = host.attachShadow({ mode: 'open' })
+const styleTag = document.createElement('style')
+styleTag.textContent = appStyles
+shadowRoot.appendChild(styleTag)
+const mountNode = document.createElement('div')
+shadowRoot.appendChild(mountNode)
+
+createRoot(mountNode).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+)

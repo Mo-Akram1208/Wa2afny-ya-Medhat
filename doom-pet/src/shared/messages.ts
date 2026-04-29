@@ -1,0 +1,16 @@
+export const MESSAGE_TYPE = {
+  PET_PASSIVE: 'PET_PASSIVE',
+  REALITY_CHECK: 'REALITY_CHECK',
+  PET_HURT: 'PET_HURT',
+  PET_HEAL: 'PET_HEAL',
+  SESSION_RESET: 'SESSION_RESET',
+} as const
+
+export type MessageType = (typeof MESSAGE_TYPE)[keyof typeof MESSAGE_TYPE]
+
+export type ExtensionMessage =
+  | { type: typeof MESSAGE_TYPE.PET_PASSIVE }
+  | { type: typeof MESSAGE_TYPE.REALITY_CHECK; payload: { reason: 'focus_limit_reached' } }
+  | { type: typeof MESSAGE_TYPE.PET_HURT; payload: { damage: number; health: number } }
+  | { type: typeof MESSAGE_TYPE.PET_HEAL; payload: { heal: number; health: number } }
+  | { type: typeof MESSAGE_TYPE.SESSION_RESET; payload: { reason: 'break_complete' | 'manual' } }

@@ -1,0 +1,63 @@
+.pet-shell {
+  position: fixed;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  z-index: 2147483647;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pet-card {
+  width: 120px;
+  border-radius: 12px;
+  border: 1px solid #e6e6e6;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  padding: 8px;
+  text-align: center;
+}
+
+.pet-gif {
+  width: 96px;
+  height: 96px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.pet-label {
+  margin: 4px 0 0;
+  color: #334155;
+  font-size: 20px;
+  line-height: 16px;
+}
+
+.speech-bubble {
+  margin: 0;
+  max-width: 180px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid #f3d5da;
+  background: #fff6f8;
+  color: #7f1d1d;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.pet-shake {
+  animation: pet-shake 0.45s ease-in-out;
+}
+
+@keyframes pet-shake {
+  0% { transform: translateX(0); }
+  20% { transform: translateX(-2px); }
+  40% { transform: translateX(2px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(2px); }
+  100% { transform: translateX(0); }
+}

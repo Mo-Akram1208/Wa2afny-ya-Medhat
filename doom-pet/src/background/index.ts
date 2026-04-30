@@ -3,6 +3,8 @@ import { MESSAGE_TYPE, type ExtensionMessage } from '@/shared/messages'
 import { STORAGE_KEYS } from '@/shared/storageKeys'
 import type { SessionState, Task } from '@/shared/types'
 
+const tabTrackingLocks = new Map<number, Promise<void>>()
+
 function alarmName(prefix: string, tabId: number): string {
   return `${prefix}:${tabId}`
 }
@@ -34,12 +36,19 @@ function getHost(url: string): string | null {
 }
 
 async function sendMessageSafe(tabId: number, message: unknown): Promise<void> {
-  try {
-    await chrome.tabs.sendMessage(tabId, message)
-  } catch (error) {
-    const messageText = error instanceof Error ? error.message : String(error)
-    if (messageText.includes('Receiving end does not exist')) return
-    console.warn('[doom-pet] failed to send tab message', { tabId, error: messageText })
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await chrome.tabs.sendMessage(tabId, message)
+      return
+    } catch (error) {
+      const messageText = error instanceof Error ? error.message : String(error)
+      if (messageText.includes('Receiving end does not exist')) {
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        continue
+      }
+      console.warn('[doom-pet] failed to send tab message', { tabId, error: messageText })
+      return
+    }
   }
 }
 
@@ -306,6 +315,20 @@ async function trackDistractingTab(tabId: number, url: string): Promise<void> {
   })
 }
 
+async function trackDistractingTabSerial(tabId: number, url: string): Promise<void> {
+  const previous = tabTrackingLocks.get(tabId) ?? Promise.resolve()
+  const current = previous
+    .catch(() => undefined)
+    .then(() => trackDistractingTab(tabId, url))
+    .finally(() => {
+      if (tabTrackingLocks.get(tabId) === current) {
+        tabTrackingLocks.delete(tabId)
+      }
+    })
+  tabTrackingLocks.set(tabId, current)
+  await current
+}
+
 async function maybeTrackFromTabId(tabId: number): Promise<void> {
   if (tabId < 0) return
   const tab = await chrome.tabs.get(tabId)
@@ -313,7 +336,7 @@ async function maybeTrackFromTabId(tabId: number): Promise<void> {
     await startBreakForActiveSession()
     return
   }
-  await trackDistractingTab(tabId, tab.url as string)
+  await trackDistractingTabSerial(tabId, tab.url as string)
 }
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
@@ -409,6 +432,15 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 })
 
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+  if (message.type === MESSAGE_TYPE.CONTENT_READY) {
+    const senderTabId = _sender.tab?.id
+    if (senderTabId) {
+      void maybeTrackFromTabId(senderTabId)
+    }
+    sendResponse({ ok: true })
+    return
+  }
+
   if (message.type === MESSAGE_TYPE.CLOSE_CURRENT_TAB) {
     const senderTabId = _sender.tab?.id
     if (!senderTabId) {

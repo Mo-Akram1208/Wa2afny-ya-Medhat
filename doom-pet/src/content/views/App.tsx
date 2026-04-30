@@ -67,6 +67,12 @@ function App() {
   }, [])
 
   useEffect(() => {
+    void chrome.runtime.sendMessage({ type: MESSAGE_TYPE.CONTENT_READY })
+    // Give background one more chance shortly after mount.
+    window.setTimeout(() => {
+      void chrome.runtime.sendMessage({ type: MESSAGE_TYPE.CONTENT_READY })
+    }, 250)
+
     const handleMessage = (message: ExtensionMessage) => {
       if (message.type === MESSAGE_TYPE.PET_PASSIVE) {
         setForcedMood(null)

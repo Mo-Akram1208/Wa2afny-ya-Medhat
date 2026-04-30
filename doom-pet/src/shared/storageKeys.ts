@@ -3,5 +3,6 @@ export const STORAGE_KEYS = {
   tasks: 'tasks',
   activeSession: 'activeSession',
   lastDistractingSiteExitAt: 'lastDistractingSiteExitAt',
+  siteLastLeftByHost: 'siteLastLeftByHost',
   bonusSafeMinutes: 'bonusSafeMinutes',
 } as const

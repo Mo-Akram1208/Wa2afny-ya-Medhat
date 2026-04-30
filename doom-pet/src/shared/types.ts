@@ -1,4 +1,10 @@
-export type PetMood = 'BunnyIdle' | 'BunnySleep' | 'BunnySitting' | 'BunnyHurt'
+export type PetMood =
+  | 'BunnyIdle'
+  | 'BunnySleep'
+  | 'BunnySitting'
+  | 'BunnyHurt'
+  | 'BunnyDead'
+  | 'BunnyCarrotSkill'
 
 export interface PetState {
   health: number

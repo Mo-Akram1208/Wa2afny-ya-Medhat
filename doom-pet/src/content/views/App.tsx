@@ -8,6 +8,8 @@ const MOOD_ASSET_BY_NAME: Record<PetMood, string> = {
   BunnySleep: chrome.runtime.getURL('assets/pet/BunnySleep.gif'),
   BunnySitting: chrome.runtime.getURL('assets/pet/BunnySitting.gif'),
   BunnyHurt: chrome.runtime.getURL('assets/pet/BunnyHurt.gif'),
+  BunnyDead: chrome.runtime.getURL('assets/pet/BunnyDead.gif'),
+  BunnyCarrotSkill: chrome.runtime.getURL('assets/pet/BunnyCarrotSkill.gif'),
 }
 
 function getMoodFromElapsedMinutes(elapsedMinutes: number): PetMood {
@@ -23,6 +25,7 @@ function App() {
   const [forcedMood, setForcedMood] = useState<PetMood | null>(null)
   const [speechBubbleText, setSpeechBubbleText] = useState('')
   const [isShaking, setIsShaking] = useState(false)
+  const [isBlocking, setIsBlocking] = useState(false)
   const timelineMood = useMemo(() => getMoodFromElapsedMinutes(elapsedUnits), [elapsedUnits])
   const mood = forcedMood ?? timelineMood
 
@@ -40,20 +43,33 @@ function App() {
     const handleMessage = (message: ExtensionMessage) => {
       if (message.type === MESSAGE_TYPE.PET_PASSIVE) {
         setForcedMood(null)
+        setIsBlocking(false)
         setSpeechBubbleText('')
         return
       }
 
       if (message.type === MESSAGE_TYPE.REALITY_CHECK) {
-        setSpeechBubbleText("That's enough for now.")
+        setForcedMood('BunnySitting')
+        setSpeechBubbleText('You are close to hurting me...')
         return
       }
 
       if (message.type === MESSAGE_TYPE.PET_HURT) {
-        setForcedMood('BunnyHurt')
+        const isDead = message.payload.health <= 0
+        setForcedMood(isDead ? 'BunnyDead' : 'BunnyHurt')
+        setIsBlocking(isDead)
         setIsShaking(true)
-        setSpeechBubbleText("you're hurting me 😔")
+        setSpeechBubbleText(
+          isDead ? 'You ignored me until I died. Leave now and take a break.' : "you're hurting me 😔, take a break",
+        )
         window.setTimeout(() => setIsShaking(false), 450)
+        return
+      }
+      if (message.type === MESSAGE_TYPE.PET_HEAL) {
+        setForcedMood('BunnyCarrotSkill')
+        setIsBlocking(false)
+        setSpeechBubbleText('yum! carrot power, thank you 💖')
+        window.setTimeout(() => setForcedMood('BunnyIdle'), 1200)
       }
     }
 
@@ -61,13 +77,22 @@ function App() {
     return () => chrome.runtime.onMessage.removeListener(handleMessage)
   }, [])
 
+  async function closeCurrentTab(): Promise<void> {
+    await chrome.runtime.sendMessage({ type: MESSAGE_TYPE.CLOSE_CURRENT_TAB })
+  }
+
   return (
-    <div className="pet-shell" role="status" aria-live="polite">
+    <div className={`pet-shell ${isBlocking ? 'blocking' : ''}`} role="status" aria-live="polite">
+      {isBlocking && <div className="blocker-backdrop" />}
       {speechBubbleText && <p className="speech-bubble">{speechBubbleText}</p>}
       <div className={`pet-card ${isShaking ? 'pet-shake' : ''}`}>
         <img src={MOOD_ASSET_BY_NAME[mood]} alt={mood} className="pet-gif" />
         <p className="pet-label">{"Bunny 🐇"}</p>
-        {/*<p className="pet-label">{mood}</p>*/}
+        {isBlocking && (
+          <button type="button" className="blocker-button" onClick={() => void closeCurrentTab()}>
+            Leave this site
+          </button>
+        )}
       </div>
     </div>
   )

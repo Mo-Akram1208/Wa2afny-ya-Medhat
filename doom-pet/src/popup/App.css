@@ -66,11 +66,22 @@ h2 {
   gap: 10px;
 }
 
+.task-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .task-item button {
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   padding: 4px 10px;
   background: #f8fafc;
+}
+
+.delete-btn {
+  border-color: #fca5a5;
+  background: #fff1f2;
+  color: #9f1239;
 }
 
 .task-item button:disabled {

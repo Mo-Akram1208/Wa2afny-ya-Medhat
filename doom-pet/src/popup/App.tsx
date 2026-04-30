@@ -1,26 +1,19 @@
-import { DEFAULT_DAILY_TASKS, PET_LIMITS } from '@/shared/constants'
+import { DEFAULT_DAILY_TASKS } from '@/shared/constants'
 import { MESSAGE_TYPE } from '@/shared/messages'
 import { STORAGE_KEYS } from '@/shared/storageKeys'
-import type { PetState, SessionState, Task } from '@/shared/types'
+import type { Task } from '@/shared/types'
 import { useEffect, useState } from 'react'
 import './App.css'
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
-  const [petHealth, setPetHealth] = useState<number>(PET_LIMITS.startingHealth)
   const [newTaskTitle, setNewTaskTitle] = useState('')
-  const [statusMessage, setStatusMessage] = useState('Complete tasks to heal Bunny')
+  const [statusMessage, setStatusMessage] = useState('Complete tasks to reset Bunny timer')
 
   async function refreshFromStorage(): Promise<void> {
-    const result = await chrome.storage.local.get([
-      STORAGE_KEYS.tasks,
-      STORAGE_KEYS.petState,
-      STORAGE_KEYS.activeSession,
-    ])
+    const result = await chrome.storage.local.get([STORAGE_KEYS.tasks])
 
     const storedTasks = result[STORAGE_KEYS.tasks] as Task[] | undefined
-    const storedPet = result[STORAGE_KEYS.petState] as PetState | undefined
-    const activeSession = result[STORAGE_KEYS.activeSession] as SessionState | undefined
 
     if (!storedTasks || storedTasks.length === 0) {
       const initialTasks: Task[] = DEFAULT_DAILY_TASKS.map((task) => ({ ...task }))
@@ -29,24 +22,6 @@ export default function App() {
     } else {
       setTasks(storedTasks)
     }
-
-    const normalizedHealth = storedPet
-      && Number.isFinite(storedPet.health)
-      && storedPet.health >= PET_LIMITS.minHealth
-      && storedPet.health <= PET_LIMITS.maxHealth
-      ? storedPet.health
-      : PET_LIMITS.startingHealth
-    const effectiveHealth = !activeSession ? PET_LIMITS.startingHealth : normalizedHealth
-    if (!activeSession && normalizedHealth !== PET_LIMITS.startingHealth) {
-      await chrome.storage.local.set({
-        [STORAGE_KEYS.petState]: {
-          health: PET_LIMITS.startingHealth,
-          mood: 'BunnyIdle',
-          updatedAt: Date.now(),
-        } satisfies PetState,
-      })
-    }
-    setPetHealth(effectiveHealth)
   }
 
   async function completeTask(taskId: string): Promise<void> {
@@ -78,6 +53,15 @@ export default function App() {
     await refreshFromStorage()
   }
 
+  async function deleteTask(taskId: string): Promise<void> {
+    const result = await chrome.storage.local.get(STORAGE_KEYS.tasks)
+    const storedTasks = (result[STORAGE_KEYS.tasks] as Task[] | undefined) ?? []
+    const nextTasks = storedTasks.filter((task) => task.id !== taskId)
+    await chrome.storage.local.set({ [STORAGE_KEYS.tasks]: nextTasks })
+    setStatusMessage('Task deleted')
+    await refreshFromStorage()
+  }
+
   useEffect(() => {
     void refreshFromStorage()
   }, [])
@@ -85,11 +69,7 @@ export default function App() {
   return (
     <main className="popup">
       <h1>Doom Pet</h1>
-      <p className="subtitle">Your bunny heals when chores are done.</p>
-
-      <section className="card">
-        <p>Health: <strong>{petHealth}</strong> / {PET_LIMITS.maxHealth}</p>
-      </section>
+      <p className="subtitle">Complete a task to reset Bunny&apos;s timer.</p>
 
       <section className="card">
         <h2>Today&apos;s Tasks</h2>
@@ -106,9 +86,14 @@ export default function App() {
           {tasks.map((task) => (
             <li key={task.id} className="task-item">
               <span className={task.completed ? 'done' : ''}>{task.title}</span>
-              <button type="button" disabled={task.completed} onClick={() => completeTask(task.id)}>
-                {task.completed ? 'Done' : 'Complete'}
-              </button>
+              <div className="task-actions">
+                <button type="button" disabled={task.completed} onClick={() => completeTask(task.id)}>
+                  {task.completed ? 'Done' : 'Complete'}
+                </button>
+                <button type="button" className="delete-btn" onClick={() => void deleteTask(task.id)}>
+                  Delete
+                </button>
+              </div>
             </li>
           ))}
         </ul>

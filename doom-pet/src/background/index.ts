@@ -1,7 +1,7 @@
-import { ALARM_PREFIX, DEFAULT_DAILY_TASKS, DEFAULT_RULES, DISTRACTING_HOSTS, PET_LIMITS, TIME_UNIT_MS } from '@/shared/constants'
+import { ALARM_PREFIX, DEFAULT_DAILY_TASKS, DEFAULT_RULES, DISTRACTING_HOSTS, PENALTY_DEATH_TICKS, TIME_UNIT_MS } from '@/shared/constants'
 import { MESSAGE_TYPE, type ExtensionMessage } from '@/shared/messages'
 import { STORAGE_KEYS } from '@/shared/storageKeys'
-import type { PetState, SessionState, Task } from '@/shared/types'
+import type { SessionState, Task } from '@/shared/types'
 
 function alarmName(prefix: string, tabId: number): string {
   return `${prefix}:${tabId}`
@@ -43,27 +43,6 @@ async function sendMessageSafe(tabId: number, message: unknown): Promise<void> {
   }
 }
 
-async function ensurePetState(): Promise<PetState> {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.petState)
-  const storedPetState = result[STORAGE_KEYS.petState] as PetState | undefined
-  if (
-    storedPetState?.health !== undefined
-    && Number.isFinite(storedPetState.health)
-    && storedPetState.health >= PET_LIMITS.minHealth
-    && storedPetState.health <= PET_LIMITS.maxHealth
-  ) {
-    return storedPetState
-  }
-
-  const initialPetState: PetState = {
-    health: PET_LIMITS.startingHealth,
-    mood: 'BunnyIdle',
-    updatedAt: Date.now(),
-  }
-  await chrome.storage.local.set({ [STORAGE_KEYS.petState]: initialPetState })
-  return initialPetState
-}
-
 async function ensureTaskState(): Promise<Task[]> {
   const result = await chrome.storage.local.get(STORAGE_KEYS.tasks)
   const storedTasks = result[STORAGE_KEYS.tasks] as Task[] | undefined
@@ -75,15 +54,8 @@ async function ensureTaskState(): Promise<Task[]> {
 }
 
 async function bootstrapStorageState(): Promise<void> {
-  await ensurePetState()
   await ensureTaskState()
-  const result = await chrome.storage.local.get([
-    STORAGE_KEYS.bonusSafeMinutes,
-    STORAGE_KEYS.siteLastLeftByHost,
-  ])
-  if (result[STORAGE_KEYS.bonusSafeMinutes] === undefined) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.bonusSafeMinutes]: 0 })
-  }
+  const result = await chrome.storage.local.get(STORAGE_KEYS.siteLastLeftByHost)
   if (result[STORAGE_KEYS.siteLastLeftByHost] === undefined) {
     await chrome.storage.local.set({ [STORAGE_KEYS.siteLastLeftByHost]: {} })
   }
@@ -101,6 +73,58 @@ async function scheduleNextPenaltyTick(tabId: number): Promise<void> {
   await chrome.alarms.create(alarmName(ALARM_PREFIX.penalty, tabId), {
     when: Date.now() + penaltyIntervalMs(),
   })
+}
+
+async function scheduleSessionWatchdog(): Promise<void> {
+  await chrome.alarms.create(ALARM_PREFIX.watchdog, {
+    when: Date.now() + TIME_UNIT_MS,
+  })
+}
+
+async function applyFocusLimitReached(tabId: number): Promise<void> {
+  const activeSession = await getActiveSession()
+  if (!activeSession || activeSession.tabId !== tabId) return
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.activeSession]: {
+      ...activeSession,
+      inPenaltyLoop: true,
+    } satisfies SessionState,
+  })
+  await sendMessageSafe(tabId, {
+    type: MESSAGE_TYPE.REALITY_CHECK,
+    payload: { reason: 'focus_limit_reached' },
+  })
+  await scheduleNextPenaltyTick(tabId)
+}
+
+async function ensureSessionAlarms(tabId: number, session: SessionState): Promise<void> {
+  const alarms = await chrome.alarms.getAll()
+  const focusAlarmName = alarmName(ALARM_PREFIX.focusLimit, tabId)
+  const penaltyAlarmName = alarmName(ALARM_PREFIX.penalty, tabId)
+  const focusAlarm = alarms.find((a) => a.name === focusAlarmName)
+  const hasPenalty = alarms.some((a) => a.name === penaltyAlarmName)
+  const now = Date.now()
+
+  if (!session.inPenaltyLoop) {
+    if (now >= session.focusLimitAt) {
+      await chrome.alarms.clear(focusAlarmName)
+      await applyFocusLimitReached(tabId)
+      return
+    }
+
+    const focusDriftMs = focusAlarm ? Math.abs(focusAlarm.scheduledTime - session.focusLimitAt) : Number.POSITIVE_INFINITY
+    const isFocusAlarmValid = focusAlarm !== undefined && focusDriftMs < 1000
+
+    if (!isFocusAlarmValid) {
+      await chrome.alarms.clear(focusAlarmName)
+      await chrome.alarms.create(focusAlarmName, { when: session.focusLimitAt })
+    }
+    return
+  }
+
+  if (!hasPenalty) {
+    await scheduleNextPenaltyTick(tabId)
+  }
 }
 
 async function scheduleBreakReset(tabId: number): Promise<void> {
@@ -150,11 +174,18 @@ async function getActiveDistractingTabId(): Promise<number | null> {
   return activeTab.id
 }
 
+async function recoverTrackingFromOpenTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({ active: true })
+  const distractingTab = tabs.find((tab) => tab.id !== undefined && isDistractingUrl(tab.url))
+  if (distractingTab?.id && distractingTab.url) {
+    await trackDistractingTab(distractingTab.id, distractingTab.url)
+  }
+  await scheduleSessionWatchdog()
+}
+
 async function handleTaskCompletion(taskId: string): Promise<{ ok: boolean; message: string }> {
   const result = await chrome.storage.local.get([
     STORAGE_KEYS.tasks,
-    STORAGE_KEYS.petState,
-    STORAGE_KEYS.bonusSafeMinutes,
   ])
 
   const tasks = (result[STORAGE_KEYS.tasks] as Task[] | undefined) ?? []
@@ -169,25 +200,18 @@ async function handleTaskCompletion(taskId: string): Promise<{ ok: boolean; mess
     completedAt: Date.now(),
   }
 
-  const petState = (result[STORAGE_KEYS.petState] as PetState | undefined) ?? (await ensurePetState())
-  const nextHealth = Math.min(PET_LIMITS.maxHealth, petState.health + DEFAULT_RULES.healPerTask)
+  const now = Date.now()
 
   const updates: Record<string, unknown> = {
     [STORAGE_KEYS.tasks]: nextTasks,
-    [STORAGE_KEYS.petState]: {
-      ...petState,
-      health: nextHealth,
-      mood: 'BunnyIdle',
-      updatedAt: Date.now(),
-    } satisfies PetState,
-    [STORAGE_KEYS.bonusSafeMinutes]: 0,
   }
 
   const activeSession = await getActiveSession()
   if (activeSession) {
-    const refreshedFocusLimitAt = Date.now() + DEFAULT_RULES.focusLimitMinutes * TIME_UNIT_MS
+    const refreshedFocusLimitAt = now + DEFAULT_RULES.focusLimitMinutes * TIME_UNIT_MS
     updates[STORAGE_KEYS.activeSession] = {
       ...activeSession,
+      startedAt: now,
       focusLimitAt: refreshedFocusLimitAt,
       inPenaltyLoop: false,
       penaltyTickCount: 0,
@@ -204,12 +228,16 @@ async function handleTaskCompletion(taskId: string): Promise<{ ok: boolean; mess
   const activeTabId = await getActiveDistractingTabId()
   if (activeTabId !== null) {
     await sendMessageSafe(activeTabId, {
+      type: MESSAGE_TYPE.SESSION_RESET,
+      payload: { startedAt: now, reason: 'task_completed' },
+    })
+    await sendMessageSafe(activeTabId, {
       type: MESSAGE_TYPE.PET_HEAL,
-      payload: { heal: DEFAULT_RULES.healPerTask, health: nextHealth },
+      payload: { taskId },
     })
   }
 
-  return { ok: true, message: 'Task completed, pet healed, timer reset to full' }
+  return { ok: true, message: 'Task completed: timer reset to full' }
 }
 
 async function trackDistractingTab(tabId: number, url: string): Promise<void> {
@@ -231,40 +259,51 @@ async function trackDistractingTab(tabId: number, url: string): Promise<void> {
     existingSession
     && existingSession.tabId === tabId
     && getHost(existingSession.url) === host
-    && !isFreshSession
   ) {
     await chrome.alarms.clear(alarmName(ALARM_PREFIX.breakReset, tabId))
+    const sessionToUse: SessionState = existingSession.url === url
+      ? existingSession
+      : { ...existingSession, url }
+    if (existingSession.url !== url) {
+      await chrome.storage.local.set({ [STORAGE_KEYS.activeSession]: sessionToUse })
+    }
+    await ensureSessionAlarms(tabId, sessionToUse)
     return
   }
 
-  const focusLimitAt = isFreshSession || !existingSession
-    ? now + DEFAULT_RULES.focusLimitMinutes * TIME_UNIT_MS
-    : existingSession.focusLimitAt
+  if (!isFreshSession) {
+    await chrome.alarms.clear(alarmName(ALARM_PREFIX.breakReset, tabId))
+    await sendMessageSafe(tabId, {
+      type: MESSAGE_TYPE.PET_DEAD,
+      payload: { tickCount: PENALTY_DEATH_TICKS },
+    })
+    return
+  }
+
+  const focusLimitAt = now + DEFAULT_RULES.focusLimitMinutes * TIME_UNIT_MS
 
   await chrome.alarms.clear(alarmName(ALARM_PREFIX.breakReset, tabId))
-  const updates: Record<string, unknown> = {
-    [STORAGE_KEYS.activeSession]: {
-      tabId,
-      url,
-      startedAt: now,
-      focusLimitAt,
-      inPenaltyLoop: false,
-      penaltyTickCount: 0,
-      lastPenaltyAt: undefined,
-    },
+  const nextSession: SessionState = {
+    tabId,
+    url,
+    startedAt: now,
+    focusLimitAt,
+    inPenaltyLoop: false,
+    penaltyTickCount: 0,
+    lastPenaltyAt: undefined,
   }
-  if (isFreshSession) {
-    updates[STORAGE_KEYS.petState] = {
-      health: PET_LIMITS.startingHealth,
-      mood: 'BunnyIdle',
-      updatedAt: Date.now(),
-    } satisfies PetState
+  const updates: Record<string, unknown> = {
+    [STORAGE_KEYS.activeSession]: nextSession,
   }
   await chrome.storage.local.set(updates)
 
   await chrome.alarms.clear(alarmName(ALARM_PREFIX.penalty, tabId))
-  await chrome.alarms.create(alarmName(ALARM_PREFIX.focusLimit, tabId), { when: focusLimitAt })
+  await ensureSessionAlarms(tabId, nextSession)
   await sendMessageSafe(tabId, { type: MESSAGE_TYPE.PET_PASSIVE })
+  await sendMessageSafe(tabId, {
+    type: MESSAGE_TYPE.SESSION_RESET,
+    payload: { startedAt: now, reason: 'new_session' },
+  })
 }
 
 async function maybeTrackFromTabId(tabId: number): Promise<void> {
@@ -282,11 +321,11 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 })
 
 chrome.runtime.onInstalled.addListener(() => {
-  void bootstrapStorageState()
+  void bootstrapStorageState().then(() => recoverTrackingFromOpenTabs())
 })
 
 chrome.runtime.onStartup.addListener(() => {
-  void bootstrapStorageState()
+  void bootstrapStorageState().then(() => recoverTrackingFromOpenTabs())
 })
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -299,43 +338,37 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 })
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === ALARM_PREFIX.watchdog) {
+    const activeSession = await getActiveSession()
+    if (activeSession) {
+      await ensureSessionAlarms(activeSession.tabId, activeSession)
+    }
+    await scheduleSessionWatchdog()
+    return
+  }
+
   const tabId = parseTabIdFromAlarm(alarm.name)
   if (tabId === null) return
 
   if (alarm.name.startsWith(ALARM_PREFIX.focusLimit)) {
     const activeSession = await getActiveSession()
-    if (activeSession?.tabId === tabId) {
-      await chrome.storage.local.set({
-        [STORAGE_KEYS.activeSession]: {
-          ...activeSession,
-          inPenaltyLoop: true,
-        } satisfies SessionState,
-      })
+    if (!activeSession || activeSession.tabId !== tabId) {
+      await chrome.alarms.clear(alarm.name)
+      return
     }
-
-    await sendMessageSafe(tabId, {
-      type: MESSAGE_TYPE.REALITY_CHECK,
-      payload: { reason: 'focus_limit_reached' },
-    })
-    await scheduleNextPenaltyTick(tabId)
+    await applyFocusLimitReached(tabId)
     return
   }
 
   if (alarm.name.startsWith(ALARM_PREFIX.penalty)) {
     const state = await chrome.storage.local.get([
       STORAGE_KEYS.activeSession,
-      STORAGE_KEYS.petState,
-      STORAGE_KEYS.bonusSafeMinutes,
     ])
     const activeSession = state[STORAGE_KEYS.activeSession] as SessionState | undefined
-    const petState = (state[STORAGE_KEYS.petState] as PetState | undefined) ?? (await ensurePetState())
-    const bonusSafeMinutes = Number(state[STORAGE_KEYS.bonusSafeMinutes] ?? 0)
-
-    if (bonusSafeMinutes > 0) {
-      await chrome.storage.local.set({ [STORAGE_KEYS.bonusSafeMinutes]: 0 })
+    if (!activeSession || activeSession.tabId !== tabId) {
+      await chrome.alarms.clear(alarm.name)
+      return
     }
-
-    const nextHealth = Math.max(PET_LIMITS.minHealth, petState.health - DEFAULT_RULES.damagePerTick)
     const nextPenaltyTickCount = (activeSession?.penaltyTickCount ?? 0) + 1
     const nextSession: SessionState | undefined = activeSession
       ? {
@@ -347,31 +380,30 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       : undefined
 
     await chrome.storage.local.set({
-      [STORAGE_KEYS.petState]: {
-        ...petState,
-        health: nextHealth,
-        mood: 'BunnyHurt',
-        updatedAt: Date.now(),
-      },
       ...(nextSession ? { [STORAGE_KEYS.activeSession]: nextSession } : {}),
     })
 
+    if (nextPenaltyTickCount >= PENALTY_DEATH_TICKS) {
+      await sendMessageSafe(tabId, {
+        type: MESSAGE_TYPE.PET_DEAD,
+        payload: { tickCount: nextPenaltyTickCount },
+      })
+      await chrome.alarms.clear(alarmName(ALARM_PREFIX.penalty, tabId))
+      return
+    }
+
     await sendMessageSafe(tabId, {
       type: MESSAGE_TYPE.PET_HURT,
-      payload: { damage: DEFAULT_RULES.damagePerTick, health: nextHealth },
+      payload: { tickCount: nextPenaltyTickCount },
     })
     await scheduleNextPenaltyTick(tabId)
   }
 
   if (alarm.name.startsWith(ALARM_PREFIX.breakReset)) {
     await clearActiveSession(tabId)
-    await chrome.storage.local.set({
-      [STORAGE_KEYS.petState]: {
-        health: PET_LIMITS.startingHealth,
-        mood: 'BunnyIdle',
-        updatedAt: Date.now(),
-      } satisfies PetState,
-      [STORAGE_KEYS.bonusSafeMinutes]: 0,
+    await sendMessageSafe(tabId, {
+      type: MESSAGE_TYPE.SESSION_RESET,
+      payload: { startedAt: Date.now(), reason: 'break_complete' },
     })
   }
 })

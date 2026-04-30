@@ -1,19 +1,19 @@
 import { PET_MOOD_TIMELINE_MINUTES, TIME_UNIT_MS } from '@/shared/constants'
 import { MESSAGE_TYPE, type ExtensionMessage } from '@/shared/messages'
-import type { PetMood } from '@/shared/types'
+import { STORAGE_KEYS } from '@/shared/storageKeys'
+import type { PetMood, SessionState } from '@/shared/types'
 import { useEffect, useMemo, useState } from 'react'
 
 const MOOD_ASSET_BY_NAME: Record<PetMood, string> = {
-  BunnyIdle: chrome.runtime.getURL('assets/pet/BunnyIdle.gif'),
-  BunnySleep: chrome.runtime.getURL('assets/pet/BunnySleep.gif'),
-  BunnySitting: chrome.runtime.getURL('assets/pet/BunnySitting.gif'),
-  BunnyHurt: chrome.runtime.getURL('assets/pet/BunnyHurt.gif'),
-  BunnyDead: chrome.runtime.getURL('assets/pet/BunnyDead.gif'),
-  BunnyCarrotSkill: chrome.runtime.getURL('assets/pet/BunnyCarrotSkill.gif'),
+  BunnyIdle: chrome.runtime.getURL('public/assets/pet/BunnyIdle.gif'),
+  BunnySleep: chrome.runtime.getURL('public/assets/pet/BunnySleep.gif'),
+  BunnySitting: chrome.runtime.getURL('public/assets/pet/BunnySitting.gif'),
+  BunnyHurt: chrome.runtime.getURL('public/assets/pet/BunnyHurt.gif'),
+  BunnyDead: chrome.runtime.getURL('public/assets/pet/BunnyDead.gif'),
+  BunnyCarrotSkill: chrome.runtime.getURL('public/assets/pet/BunnyCarrotSkill.gif'),
 }
 
 function getMoodFromElapsedMinutes(elapsedMinutes: number): PetMood {
-  if (elapsedMinutes >= 30) return 'BunnyHurt'
   if (elapsedMinutes >= PET_MOOD_TIMELINE_MINUTES.preLimitIdleAt) return 'BunnyIdle'
   if (elapsedMinutes >= PET_MOOD_TIMELINE_MINUTES.sittingAt) return 'BunnySitting'
   if (elapsedMinutes >= PET_MOOD_TIMELINE_MINUTES.sleepAt) return 'BunnySleep'
@@ -22,6 +22,7 @@ function getMoodFromElapsedMinutes(elapsedMinutes: number): PetMood {
 
 function App() {
   const [elapsedUnits, setElapsedUnits] = useState(0)
+  const [sessionStartedAt, setSessionStartedAt] = useState(() => Date.now())
   const [forcedMood, setForcedMood] = useState<PetMood | null>(null)
   const [speechBubbleText, setSpeechBubbleText] = useState('')
   const [isShaking, setIsShaking] = useState(false)
@@ -30,13 +31,39 @@ function App() {
   const mood = forcedMood ?? timelineMood
 
   useEffect(() => {
-    const startedAt = Date.now()
     const timer = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startedAt) / TIME_UNIT_MS)
+      const elapsed = Math.floor((Date.now() - sessionStartedAt) / TIME_UNIT_MS)
       setElapsedUnits(elapsed)
     }, 1000)
 
     return () => window.clearInterval(timer)
+  }, [sessionStartedAt])
+
+  useEffect(() => {
+    void chrome.storage.local.get(STORAGE_KEYS.activeSession).then((result) => {
+      const active = result[STORAGE_KEYS.activeSession] as SessionState | undefined
+      if (active?.startedAt != null) {
+        setSessionStartedAt(active.startedAt)
+        setElapsedUnits(Math.floor((Date.now() - active.startedAt) / TIME_UNIT_MS))
+      }
+    })
+
+    const onStorageChanged = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (areaName !== 'local') return
+      const change = changes[STORAGE_KEYS.activeSession]
+      if (!change) return
+      const next = change.newValue as SessionState | undefined
+      if (next?.startedAt != null) {
+        setSessionStartedAt(next.startedAt)
+        setElapsedUnits(Math.floor((Date.now() - next.startedAt) / TIME_UNIT_MS))
+      }
+    }
+
+    chrome.storage.onChanged.addListener(onStorageChanged)
+    return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
 
   useEffect(() => {
@@ -55,21 +82,35 @@ function App() {
       }
 
       if (message.type === MESSAGE_TYPE.PET_HURT) {
-        const isDead = message.payload.health <= 0
-        setForcedMood(isDead ? 'BunnyDead' : 'BunnyHurt')
-        setIsBlocking(isDead)
+        setForcedMood('BunnyHurt')
+        setIsBlocking(false)
         setIsShaking(true)
-        setSpeechBubbleText(
-          isDead ? 'You ignored me until I died. Leave now and take a break.' : "you're hurting me 😔, take a break",
-        )
+        setSpeechBubbleText("you're hurting me 😔, take a break")
         window.setTimeout(() => setIsShaking(false), 450)
         return
       }
+
+      if (message.type === MESSAGE_TYPE.PET_DEAD) {
+        setForcedMood('BunnyDead')
+        setIsBlocking(true)
+        setSpeechBubbleText('You ignored me until I died. Leave now and take a break.')
+        return
+      }
+
       if (message.type === MESSAGE_TYPE.PET_HEAL) {
         setForcedMood('BunnyCarrotSkill')
         setIsBlocking(false)
         setSpeechBubbleText('yum! carrot power, thank you 💖')
         window.setTimeout(() => setForcedMood('BunnyIdle'), 1200)
+        return
+      }
+
+      if (message.type === MESSAGE_TYPE.SESSION_RESET) {
+        setSessionStartedAt(message.payload.startedAt)
+        setElapsedUnits(0)
+        setForcedMood(null)
+        setIsBlocking(false)
+        setSpeechBubbleText('')
       }
     }
 

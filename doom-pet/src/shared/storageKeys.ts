@@ -1,7 +1,6 @@
 export const STORAGE_KEYS = {
-  petState: 'petState',
   tasks: 'tasks',
   activeSession: 'activeSession',
   lastDistractingSiteExitAt: 'lastDistractingSiteExitAt',
-  bonusSafeMinutes: 'bonusSafeMinutes',
+  siteLastLeftByHost: 'siteLastLeftByHost',
 } as const

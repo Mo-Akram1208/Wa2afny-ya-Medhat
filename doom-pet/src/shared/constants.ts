@@ -11,7 +11,7 @@ export const DEFAULT_DAILY_TASKS = [
 ] as const
 
 // Treat "minutes" as "seconds" while testing.
-export const DEBUG_USE_SECONDS = true
+export const DEBUG_USE_SECONDS = false
 export const TIME_UNIT_MS = DEBUG_USE_SECONDS ? 1000 : 60_000
 
 export const PET_MOOD_TIMELINE_MINUTES = {

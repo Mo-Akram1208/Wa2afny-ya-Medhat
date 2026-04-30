@@ -43,4 +43,8 @@ export default defineManifest({
     '*://x.com/*',
     '*://*.x.com/*',
   ],
+  web_accessible_resources: [{
+    resources: ['public/assets/pet/*.gif'],
+    matches: ['<all_urls>'],
+  }],
 })

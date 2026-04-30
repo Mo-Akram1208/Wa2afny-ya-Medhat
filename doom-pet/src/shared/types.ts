@@ -1,10 +1,10 @@
-export type PetMood = 'BunnyIdle' | 'BunnySleep' | 'BunnySitting' | 'BunnyHurt'
-
-export interface PetState {
-  health: number
-  mood: PetMood
-  updatedAt: number
-}
+export type PetMood =
+  | 'BunnyIdle'
+  | 'BunnySleep'
+  | 'BunnySitting'
+  | 'BunnyHurt'
+  | 'BunnyDead'
+  | 'BunnyCarrotSkill'
 
 export interface Task {
   id: string
@@ -24,9 +24,7 @@ export interface SessionState {
 }
 
 export interface AppStorage {
-  petState: PetState
   tasks: Task[]
   activeSession?: SessionState
   lastDistractingSiteExitAt?: number
-  bonusSafeMinutes: number
 }

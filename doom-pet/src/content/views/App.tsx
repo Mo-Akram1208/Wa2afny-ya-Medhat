@@ -101,7 +101,11 @@ function App() {
         setForcedMood('BunnyCarrotSkill')
         setIsBlocking(false)
         setSpeechBubbleText('yum! carrot power, thank you 💖')
-        window.setTimeout(() => setForcedMood('BunnyIdle'), 1200)
+        window.setTimeout(() => {
+          // Return control to timeline mood after brief carrot animation.
+          setForcedMood(null)
+          setSpeechBubbleText('')
+        }, 1200)
         return
       }
 

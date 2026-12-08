@@ -1,6 +1,6 @@
-# Wa2afny ya Medhat
+# Doom-Pet
 
-Wa2afny ya Medhat is a Chrome extension that places a small bunny on distracting websites and turns your scrolling time into a gentle warning system.
+Doom-Pet is a Chrome extension that places a small bunny on distracting websites and turns your scrolling time into a gentle warning system.
 
 Instead of blocking you immediately, the bunny reacts over time. At first it looks calm, then sleepy, then more concerned. If you keep staying on the site too long, it starts warning you, gets hurt, and eventually shows a full-screen blocker asking you to leave and take a break.
 
